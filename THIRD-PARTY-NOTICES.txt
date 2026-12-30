@@ -1,4 +1,4 @@
-VargaTech PoolPilot 0.1.0 uses the Go standard library/runtime (Go 1.27.5).
+VargaTech PoolPilot 0.2.0 uses the Go standard library/runtime (Go 1.27.5).
 Go copyright and license: see GO-LICENSE.txt.
 Go project: https://go.dev/ · https://go.dev/LICENSE
 No external libraries, fonts, images, JavaScript frameworks or proprietary assets are bundled.
@@ -6,3 +6,4 @@ Bitaxe, AxeOS and LuckyMiner are names of their respective projects/owners. Pool
 API reference: https://github.com/bitaxeorg/ESP-Miner/blob/master/main/http_server/openapi.yaml
 Compatible LuckyMiner project: https://github.com/mrbonkerz/ESP-Miner-LVXX
 Only interface field names and compatible request formats are used; no firmware source is bundled.
+Exact supported write implementation reference: https://github.com/bitaxeorg/ESP-Miner/blob/v2.15.4/main/http_server/http_server.c (PUT_system_pool, registration); readback field reference: https://github.com/bitaxeorg/ESP-Miner/blob/v2.15.4/main/http_server/system_api_json.c
