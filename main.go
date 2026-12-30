@@ -30,7 +30,7 @@ import (
 	"time"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 //go:embed web/*
 var ui embed.FS
@@ -203,27 +203,29 @@ type rawInfo struct {
 	} `json:"pools"`
 }
 type Device struct {
-	IP          string   `json:"ip"`
-	Hashrate    *float64 `json:"hashrate_ghs"`
-	Hashrate1m  *float64 `json:"hashrate_1m_ghs"`
-	Temp        *float64 `json:"temperature_c"`
-	Temp2       *float64 `json:"temperature2_c"`
-	VRTemp      *float64 `json:"vr_temperature_c"`
-	Power       *float64 `json:"power_w"`
-	Accepted    *float64 `json:"accepted"`
-	Rejected    *float64 `json:"rejected"`
-	Best        *float64 `json:"best_share"`
-	BestDisplay string   `json:"best_share_display"`
-	Difficulty  *float64 `json:"pool_difficulty"`
-	Uptime      *float64 `json:"uptime_seconds"`
-	Firmware    string   `json:"firmware"`
-	AxeOS       string   `json:"axeos"`
-	ASIC        string   `json:"asic"`
-	Model       string   `json:"model"`
-	Board       string   `json:"board"`
-	PoolHost    string   `json:"pool_host"`
-	PoolPort    int      `json:"pool_port"`
-	Observed    int64    `json:"observed_at"`
+	identity        string
+	ConfigSupported bool     `json:"config_supported"`
+	IP              string   `json:"ip"`
+	Hashrate        *float64 `json:"hashrate_ghs"`
+	Hashrate1m      *float64 `json:"hashrate_1m_ghs"`
+	Temp            *float64 `json:"temperature_c"`
+	Temp2           *float64 `json:"temperature2_c"`
+	VRTemp          *float64 `json:"vr_temperature_c"`
+	Power           *float64 `json:"power_w"`
+	Accepted        *float64 `json:"accepted"`
+	Rejected        *float64 `json:"rejected"`
+	Best            *float64 `json:"best_share"`
+	BestDisplay     string   `json:"best_share_display"`
+	Difficulty      *float64 `json:"pool_difficulty"`
+	Uptime          *float64 `json:"uptime_seconds"`
+	Firmware        string   `json:"firmware"`
+	AxeOS           string   `json:"axeos"`
+	ASIC            string   `json:"asic"`
+	Model           string   `json:"model"`
+	Board           string   `json:"board"`
+	PoolHost        string   `json:"pool_host"`
+	PoolPort        int      `json:"pool_port"`
+	Observed        int64    `json:"observed_at"`
 }
 
 func parseBest(raw json.RawMessage) (*float64, string) {
@@ -249,14 +251,12 @@ func parseBest(raw json.RawMessage) (*float64, string) {
 }
 func decodeInfo(r io.Reader, ip string) (Device, error) {
 	var x rawInfo
-	dec := json.NewDecoder(io.LimitReader(r, 65537))
-	if e := dec.Decode(&x); e != nil {
+	raw, e := io.ReadAll(io.LimitReader(r, 65537))
+	if e != nil || len(raw) > 65536 || json.Unmarshal(raw, &x) != nil {
 		return Device{}, errors.New("not_compatible")
 	}
-	var extra any
-	if dec.Decode(&extra) != io.EOF {
-		return Device{}, errors.New("invalid_response")
-	}
+	var cfg configInfo
+	supported := json.Unmarshal(raw, &cfg) == nil && configSupported(cfg)
 	if x.HashRate == nil || x.Version == "" || (x.ASICModel == "" && x.BoardVersion == "" && x.AxeOSVersion == "" && x.DeviceModel == "") {
 		return Device{}, errors.New("not_compatible")
 	}
@@ -268,7 +268,7 @@ func decodeInfo(r io.Reader, ip string) (Device, error) {
 	if port < 1 || port > 65535 {
 		port = 0
 	}
-	return Device{IP: ip, Hashrate: metric(x.HashRate, 0, 1e12), Hashrate1m: metric(x.HashRate1m, 0, 1e12), Temp: metric(x.Temp, 0, 150), Temp2: metric(x.Temp2, 0, 150), VRTemp: metric(x.VRTemp, 0, 200), Power: metric(x.Power, 0, 100000), Accepted: metric(x.Accepted, 0, 1e18), Rejected: metric(x.Rejected, 0, 1e18), Best: best, BestDisplay: bd, Difficulty: metric(x.PoolDifficulty, 0, 1e50), Uptime: metric(x.Uptime, 0, 1e12), Firmware: cleanText(x.Version, 80), AxeOS: cleanText(x.AxeOSVersion, 80), ASIC: cleanText(x.ASICModel, 60), Model: cleanText(x.DeviceModel, 60), Board: cleanText(x.BoardVersion, 60), PoolHost: host, PoolPort: port, Observed: time.Now().Unix()}, nil
+	return Device{IP: ip, identity: macIdentity(cfg.MAC), ConfigSupported: supported, Hashrate: metric(x.HashRate, 0, 1e12), Hashrate1m: metric(x.HashRate1m, 0, 1e12), Temp: metric(x.Temp, 0, 150), Temp2: metric(x.Temp2, 0, 150), VRTemp: metric(x.VRTemp, 0, 200), Power: metric(x.Power, 0, 100000), Accepted: metric(x.Accepted, 0, 1e18), Rejected: metric(x.Rejected, 0, 1e18), Best: best, BestDisplay: bd, Difficulty: metric(x.PoolDifficulty, 0, 1e50), Uptime: metric(x.Uptime, 0, 1e12), Firmware: cleanText(x.Version, 80), AxeOS: cleanText(x.AxeOSVersion, 80), ASIC: cleanText(x.ASICModel, 60), Model: cleanText(x.DeviceModel, 60), Board: cleanText(x.BoardVersion, 60), PoolHost: host, PoolPort: port, Observed: time.Now().Unix()}, nil
 }
 func deviceHTTP(ctx context.Context, a netip.Addr) (Device, error) {
 	tr := &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 1200 * time.Millisecond}).DialContext, DisableKeepAlives: true}
@@ -372,7 +372,7 @@ func handshake(conn net.Conn) Probe {
 	conn.SetDeadline(time.Now().Add(5 * time.Second))
 	enc := json.NewEncoder(conn)
 	r := bufio.NewReaderSize(conn, 65536)
-	reqs := []map[string]any{{"id": 1, "method": "mining.configure", "params": []any{[]string{"version-rolling"}, map[string]any{"version-rolling.mask": "1fffe000", "version-rolling.min-bit-count": 2}}}, {"id": 2, "method": "mining.subscribe", "params": []string{"VargaTech-PoolPilot/0.1.0"}}}
+	reqs := []map[string]any{{"id": 1, "method": "mining.configure", "params": []any{[]string{"version-rolling"}, map[string]any{"version-rolling.mask": "1fffe000", "version-rolling.min-bit-count": 2}}}, {"id": 2, "method": "mining.subscribe", "params": []string{"VargaTech-PoolPilot/0.2.0"}}}
 	for _, q := range reqs {
 		if e := enc.Encode(q); e != nil {
 			p.Error = "protocol_write_failed"
@@ -525,7 +525,103 @@ func publicStats(ctx context.Context) (PublicStats, error) {
 	return decodePublic(strings.NewReader(string(raw)), time.Now().Unix())
 }
 
+const autoInterval = 5 * time.Minute
+
+type autoDiscovery struct {
+	mu         sync.Mutex
+	enabled    bool
+	cidr       netip.Prefix
+	last       time.Time
+	cancel     context.CancelFunc
+	generation uint64
+}
+
+func (a *autoDiscovery) enable(raw string, confirmed bool, lans []LAN) error {
+	if !confirmed {
+		return errors.New("confirmation_required")
+	}
+	p, e := allowedCIDR(raw, lans)
+	if e != nil {
+		return e
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.enabled {
+		return errors.New("auto_already_enabled")
+	}
+	if a.cancel != nil {
+		a.cancel()
+		a.cancel = nil
+	}
+	a.generation++
+	a.enabled = true
+	a.cidr = p
+	// Preserve previous attempt cooldown across opt-out/re-enable to prevent rapid sweeps.
+	return nil
+}
+func (a *autoDiscovery) disable() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.enabled = false
+	a.cidr = netip.Prefix{}
+	a.generation++
+	if a.cancel != nil {
+		a.cancel()
+		a.cancel = nil
+	}
+}
+func (a *autoDiscovery) status(now time.Time) map[string]any {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	next := int64(0)
+	if !a.last.IsZero() {
+		next = a.last.Add(autoInterval).Unix()
+	}
+	cidr := ""
+	if a.enabled {
+		cidr = a.cidr.String()
+	}
+	return map[string]any{"enabled": a.enabled, "cidr": cidr, "running": a.cancel != nil, "next_scan_at": next, "interval_seconds": int(autoInterval / time.Second), "now": now.Unix()}
+}
+func (a *autoDiscovery) begin(parent context.Context, now time.Time, lans []LAN) (context.Context, netip.Prefix, func(), error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.enabled {
+		return nil, netip.Prefix{}, nil, errors.New("auto_not_enabled")
+	}
+	if a.cancel != nil {
+		return nil, netip.Prefix{}, nil, errors.New("busy")
+	}
+	if !a.last.IsZero() && now.Before(a.last.Add(autoInterval)) {
+		return nil, netip.Prefix{}, nil, errors.New("auto_cooldown")
+	}
+	p, e := allowedCIDR(a.cidr.String(), lans)
+	if e != nil {
+		a.enabled = false
+		a.cidr = netip.Prefix{}
+		return nil, netip.Prefix{}, nil, errors.New("network_changed")
+	}
+	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
+	a.cancel = cancel
+	a.last = now
+	a.generation++
+	g := a.generation
+	return ctx, p, func() {
+		cancel()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.generation == g {
+			a.cancel = nil
+		}
+	}, nil
+}
+
 type App struct {
+	configs      configState
+	configLock   chan struct{}
+	auto         autoDiscovery
+	manualMu     sync.Mutex
+	lastManual   time.Time
 	host, token  string
 	server       *http.Server
 	discoverLock chan struct{}
@@ -593,7 +689,7 @@ func (a *App) handler(w http.ResponseWriter, r *http.Request) {
 			if r.Method != "GET" {
 				break
 			}
-			writeJSON(w, 200, map[string]any{"version": version, "pools": pools, "subnets": suggestions(localLANs())})
+			writeJSON(w, 200, map[string]any{"version": version, "pools": pools, "subnets": suggestions(localLANs()), "discovery": a.auto.status(time.Now())})
 			return
 		case "/api/device":
 			if r.Method != "POST" {
@@ -620,7 +716,74 @@ func (a *App) handler(w http.ResponseWriter, r *http.Request) {
 				fail(w, 502, e.Error())
 				return
 			}
+			a.configs.remember(d)
 			writeJSON(w, 200, d)
+			return
+		case "/api/discovery/status":
+			if r.Method != "GET" {
+				break
+			}
+			writeJSON(w, 200, a.auto.status(time.Now()))
+			return
+		case "/api/discovery/enable":
+			if r.Method != "POST" {
+				break
+			}
+			var b struct {
+				CIDR    string `json:"cidr"`
+				Confirm bool   `json:"confirm"`
+			}
+			if !readBody(w, r, &b) {
+				return
+			}
+			if e := a.auto.enable(b.CIDR, b.Confirm, localLANs()); e != nil {
+				fail(w, 400, e.Error())
+				return
+			}
+			writeJSON(w, 200, a.auto.status(time.Now()))
+			return
+		case "/api/discovery/disable":
+			if r.Method != "POST" {
+				break
+			}
+			var b struct{}
+			if !readBody(w, r, &b) {
+				return
+			}
+			a.auto.disable()
+			writeJSON(w, 200, a.auto.status(time.Now()))
+			return
+		case "/api/discovery/scan":
+			if r.Method != "POST" {
+				break
+			}
+			var b struct{}
+			if !readBody(w, r, &b) {
+				return
+			}
+			if !lock(a.discoverLock) {
+				fail(w, 429, "busy")
+				return
+			}
+			defer func() { <-a.discoverLock }()
+			l := localLANs()
+			ctx, p, finish, e := a.auto.begin(r.Context(), time.Now(), l)
+			if e != nil {
+				status := 400
+				if e.Error() == "auto_cooldown" || e.Error() == "busy" {
+					status = 429
+				}
+				fail(w, status, e.Error())
+				return
+			}
+			defer finish()
+			devices := discover(ctx, p, l, deviceHTTP)
+			for _, d := range devices {
+				a.configs.remember(d)
+			}
+			cancelled := ctx.Err() != nil
+			finish()
+			writeJSON(w, 200, map[string]any{"devices": devices, "timed_out": cancelled, "discovery": a.auto.status(time.Now())})
 			return
 		case "/api/discover":
 			if r.Method != "POST" {
@@ -648,10 +811,37 @@ func (a *App) handler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			defer func() { <-a.discoverLock }()
+			if a.auto.status(time.Now())["enabled"] == true {
+				fail(w, 409, "auto_enabled_use_disable")
+				return
+			}
+			a.manualMu.Lock()
+			if !a.lastManual.IsZero() && time.Since(a.lastManual) < 60*time.Second {
+				a.manualMu.Unlock()
+				fail(w, 429, "manual_cooldown")
+				return
+			}
+			a.lastManual = time.Now()
+			a.manualMu.Unlock()
 			ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 			defer cancel()
 			devices := discover(ctx, p, l, deviceHTTP)
+			for _, d := range devices {
+				a.configs.remember(d)
+			}
 			writeJSON(w, 200, map[string]any{"devices": devices, "timed_out": ctx.Err() != nil})
+			return
+		case "/api/config/preview":
+			if r.Method != "POST" {
+				break
+			}
+			a.configEndpoint(w, r, false)
+			return
+		case "/api/config/apply":
+			if r.Method != "POST" {
+				break
+			}
+			a.configEndpoint(w, r, true)
 			return
 		case "/api/probe":
 			if r.Method != "POST" {
@@ -703,7 +893,7 @@ func (a *App) handler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			writeJSON(w, 200, map[string]bool{"stopped": true})
-			go func() { time.Sleep(150 * time.Millisecond); a.stop() }()
+			go func() { time.Sleep(150 * time.Millisecond); a.auto.disable(); a.stop() }()
 			return
 		}
 		fail(w, 405, "unknown_method_or_route")
@@ -765,7 +955,7 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	a := &App{host: listener.Addr().String(), token: token, discoverLock: make(chan struct{}, 1), probeLock: make(chan struct{}, 1), deviceLock: make(chan struct{}, 4), stop: cancel}
+	a := &App{host: listener.Addr().String(), token: token, discoverLock: make(chan struct{}, 1), probeLock: make(chan struct{}, 1), deviceLock: make(chan struct{}, 4), configLock: make(chan struct{}, 1), stop: cancel}
 	a.server = &http.Server{Handler: http.HandlerFunc(a.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 55 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	address := "http://" + a.host + "/#" + token
 	fmt.Println("VargaTech PoolPilot", version, "· Local URL:", address)
