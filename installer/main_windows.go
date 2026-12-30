@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -17,7 +18,7 @@ var box = syscall.NewLazyDLL("user32.dll").NewProc("MessageBoxW")
 
 func message(text string, kind uintptr) uintptr {
 	a, _ := syscall.UTF16PtrFromString(text)
-	b, _ := syscall.UTF16PtrFromString("VargaTech PoolPilot 0.1.0 Setup")
+	b, _ := syscall.UTF16PtrFromString("VargaTech PoolPilot 0.2.0 Setup")
 	r, _, _ := box.Call(0, uintptr(unsafe.Pointer(a)), uintptr(unsafe.Pointer(b)), kind)
 	return r
 }
@@ -49,7 +50,7 @@ func main() {
 	}
 	target := filepath.Join(local, "Programs", "VargaTech PoolPilot")
 	menu := filepath.Join(roam, "Microsoft", "Windows", "Start Menu", "Programs")
-	prompt := "Install PoolPilot for this Windows user only?\nPoolPilot is free, open source and read-only. Close any running PoolPilot first.\n\nPoolPilot nur für diesen Benutzer installieren? Laufende Instanz bitte schließen.\n\n" + target
+	prompt := "Install PoolPilot for this Windows user only?\nPoolPilot is free and open source. Miner changes require separate explicit confirmation. Close any running PoolPilot first.\n\nPoolPilot nur für diesen Benutzer installieren? Laufende Instanz bitte schließen.\n\n" + target
 	if message(prompt, 0x24) != 6 {
 		return
 	}
@@ -75,12 +76,39 @@ func main() {
 		}
 	}
 	var menuErr error
- if e = os.MkdirAll(menu, 0755); e == nil {
+	if e = os.MkdirAll(menu, 0755); e == nil {
 		shortcut := []byte("@echo off\r\nstart \"\" \"%LOCALAPPDATA%\\Programs\\VargaTech PoolPilot\\PoolPilot.exe\"\r\n")
 		menuErr = atomic(filepath.Join(menu, "VargaTech PoolPilot.cmd"), shortcut)
-	} else { menuErr=e }
-	uninstall := []byte("@echo off\r\nchoice /M \"Remove PoolPilot / PoolPilot entfernen\"\r\nif errorlevel 2 exit /b\r\nset \"D=%LOCALAPPDATA%\\Programs\\VargaTech PoolPilot\"\r\ndel /q \"%D%\\PoolPilot.exe\" \"%D%\\LICENSE\" \"%D%\\THIRD-PARTY-NOTICES.txt\" \"%D%\\GO-LICENSE.txt\" \"%D%\\README.md\" 2>nul\r\ndel /q \"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\VargaTech PoolPilot.cmd\" 2>nul\r\necho Remove this folder manually if desired. / Ordner bei Bedarf manuell entfernen.\r\npause\r\n")
+	} else {
+		menuErr = e
+	}
+	uninstall := []byte(`@echo off
+setlocal
+choice /M "Remove PoolPilot / PoolPilot entfernen"
+if errorlevel 2 exit /b 1
+set "D=%LOCALAPPDATA%\Programs\VargaTech PoolPilot"
+set "L=%APPDATA%\Microsoft\Windows\Start Menu\Programs\VargaTech PoolPilot.cmd"
+if exist "%D%\PoolPilot.exe" del /q "%D%\PoolPilot.exe"
+if exist "%D%\PoolPilot.exe" goto failed
+for %%F in (LICENSE THIRD-PARTY-NOTICES.txt GO-LICENSE.txt README.md) do if exist "%D%\%%F" del /q "%D%\%%F"
+for %%F in (LICENSE THIRD-PARTY-NOTICES.txt GO-LICENSE.txt README.md) do if exist "%D%\%%F" goto failed
+if exist "%L%" del /q "%L%"
+if exist "%L%" goto failed
+echo PoolPilot program and shortcut removed / Programm und Verknuepfung entfernt.
+echo Any unrelated files are kept / Andere Dateien bleiben erhalten.
+pause
+del /q "%~f0" & rmdir "%D%" 2>nul
+exit /b 0
+:failed
+echo Uninstall incomplete. Close PoolPilot and retry / PoolPilot schliessen und erneut versuchen.
+pause
+exit /b 1
+`)
+	uninstall = []byte(strings.ReplaceAll(string(uninstall), "\n", "\r\n"))
 	uninstallErr := atomic(filepath.Join(target, "Uninstall.cmd"), uninstall)
- if menuErr!=nil || uninstallErr!=nil {message(fmt.Sprintf("PoolPilot.exe installed / Programm installiert. Some shortcuts or the uninstaller could not be created. / Verknüpfung oder Deinstallationsdatei fehlt.\nStart or remove the app manually in:\n%s\nSHA-256: %x",target,sum),0x30);return}
+	if menuErr != nil || uninstallErr != nil {
+		message(fmt.Sprintf("PoolPilot.exe installed / Programm installiert. Some shortcuts or the uninstaller could not be created. / Verknüpfung oder Deinstallationsdatei fehlt.\nStart or remove the app manually in:\n%s\nSHA-256: %x", target, sum), 0x30)
+		return
+	}
 	message(fmt.Sprintf("Installation complete / Installation abgeschlossen.\nStart: VargaTech PoolPilot (Start menu)\n\nPortable program SHA-256:\n%x\n\nNo admin or auto-start / Kein Administrator oder Autostart.", sum), 0x40)
 }
